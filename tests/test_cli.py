@@ -25,9 +25,41 @@ class TargetTextTests(unittest.TestCase):
         write_clipboard.assert_not_called()
 
 
+class FavoritePersistenceTests(unittest.TestCase):
+    def test_save_then_load_roundtrip(self):
+        import json
+        import tempfile
+        from pathlib import Path
+
+        with tempfile.TemporaryDirectory() as tmp:
+            with patch.object(cli, 'config_dir', return_value=Path(tmp)):
+                cli.save_favorites([
+                    cli.Favorite(kind='command', value='echo hi', label='Hi'),
+                    cli.Favorite(kind='url', value='https://example.com', label='Example'),
+                ])
+                payload = json.loads((Path(tmp) / 'favorites.json').read_text(encoding='utf-8'))
+                self.assertEqual(payload[0], {'kind': 'command', 'value': 'echo hi', 'label': 'Hi'})
+                loaded = cli.load_favorites()
+                self.assertEqual([(f.kind, f.value, f.label) for f in loaded], [
+                    ('command', 'echo hi', 'Hi'),
+                    ('url', 'https://example.com', 'Example'),
+                ])
+
+    def test_save_clears_to_empty_list(self):
+        import json
+        import tempfile
+        from pathlib import Path
+
+        with tempfile.TemporaryDirectory() as tmp:
+            with patch.object(cli, 'config_dir', return_value=Path(tmp)):
+                cli.save_favorites([cli.Favorite(kind='command', value='x', label='y')])
+                cli.save_favorites([])
+                self.assertEqual(json.loads((Path(tmp) / 'favorites.json').read_text(encoding='utf-8')), [])
+
+
 class OpenValueTests(unittest.TestCase):
     def test_url_uses_browser(self):
-        with patch.object(cli.webbrowser, 'open') as browser_open:
+        with patch('webbrowser.open') as browser_open:
             self.assertEqual(cli.open_value('https://example.com', 'url'), 0)
         browser_open.assert_called_once_with('https://example.com')
 
@@ -51,6 +83,17 @@ class CommandExecutionTests(unittest.TestCase):
         command = cli.terminal_command('/usr/bin/gnome-terminal', 'echo hello')
         self.assertIn('--', command)
         self.assertIn('read _', command[-1])
+
+
+class KanataMessageTests(unittest.TestCase):
+    def test_parse_message_push(self):
+        self.assertEqual(cli.parse_kanata_message('{"MessagePush":{"message":"menu"}}'), 'menu')
+
+    def test_parse_message_push_list(self):
+        self.assertEqual(cli.parse_kanata_message('{"MessagePush":{"message":["menu"]}}'), 'menu')
+
+    def test_ignores_non_message_payload(self):
+        self.assertIsNone(cli.parse_kanata_message('{"Other":{}}'))
 
 
 if __name__ == '__main__':

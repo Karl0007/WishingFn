@@ -24,7 +24,11 @@ python -m wishingfn install-autostart
 python -m wishingfn uninstall-autostart
 ```
 
-`add-clipboard` and `open-clipboard` actually prefer selected text first. They temporarily send copy, read the selection, restore the previous clipboard when it was readable, and fall back to clipboard if no selection is found. Empty Linux clipboard errors such as `CLIPBOARD selection doesn't exist` should be treated as empty clipboard, not as user-facing failures.
+`add-clipboard` and `open-clipboard` actually prefer selected text first. Because the WishingFn layer remaps `c` while CapsLock is held, `read_selected_text` on Windows polls `GetAsyncKeyState(VK_CAPITAL)` and waits up to 500 ms for the user to release CapsLock before synthesizing `Ctrl+C`; otherwise the layer eats the `c` keystroke and the selection is never copied. They restore the previous clipboard when it was readable, and fall back to clipboard if no selection is found. Empty Linux clipboard errors such as `CLIPBOARD selection doesn't exist` should be treated as empty clipboard, not as user-facing failures.
+
+The favorites JSON is built from `Favorite.kind/value/label` directly. `Favorite` declares `__slots__`, so `favorite.__dict__` raises `AttributeError`; never reach for it when serializing.
+
+Holding CapsLock turns the mouse wheel horizontal: `mwu`/`mwd` are added to `defsrc`, pass through unchanged on the base layer, and remap to `mwheel-left`/`mwheel-right` on the WishingFn layer. The interval/distance for those scroll actions is `50 120` (one notch per ~50 ms).
 
 ## Data
 

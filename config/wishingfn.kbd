@@ -6,7 +6,6 @@
 
 (defcfg
   process-unmapped-keys yes
-  danger-enable-cmd yes
 )
 
 (defsrc
@@ -16,17 +15,26 @@
   u spc o
   i j k l
   c v x
+  mwu mwd
 )
 
 (defalias
-  fn (tap-hold 150 150 caps (layer-toggle wishingfn))
-  fav-add (cmd __WISHINGFN_CMD__ add-clipboard)
-  clip-open (cmd __WISHINGFN_CMD__ open-clipboard)
-  fav-menu (cmd __WISHINGFN_CMD__ menu)
+  fn (tap-hold-press 150 150 caps (layer-toggle wishingfn))
+  fav-add (push-msg "add-clipboard")
+  clip-open (push-msg "open-clipboard")
+  fav-menu (push-msg "menu")
   ms-up (movemouse-accel-up 1 1000 1 5)
   ms-left (movemouse-accel-left 1 1000 1 5)
   ms-down (movemouse-accel-down 1 1000 1 5)
   ms-right (movemouse-accel-right 1 1000 1 5)
+  mw-left (mwheel-left 50 120)
+  mw-right (mwheel-right 50 120)
+)
+
+(defvirtualkeys
+  wishingfn-menu (push-msg "menu")
+  wishingfn-add (push-msg "add-clipboard")
+  wishingfn-open (push-msg "open-clipboard")
 )
 
 (deflayer base
@@ -36,6 +44,7 @@
   u spc o
   i j k l
   c v x
+  mwu mwd
 )
 
 (deflayer wishingfn
@@ -45,4 +54,5 @@
   mlft mlft mrgt
   @ms-up @ms-left @ms-down @ms-right
   @fav-add @clip-open @fav-menu
+  @mw-left @mw-right
 )

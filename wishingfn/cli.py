@@ -1,30 +1,54 @@
-import argparse
+from __future__ import annotations
+
 import json
 import os
 import platform
-import shutil
 import subprocess
 import sys
 import time
-import webbrowser
-from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import urlparse
 
 APP_NAME = "WishingFn"
+KANATA_HOST = "127.0.0.1"
+KANATA_PORT = 47864
 EMPTY_CLIPBOARD_MARKERS = (
     "CLIPBOARD selection doesn't exist",
     "selection doesn't exist",
     "target STRING not available",
     "target \"STRING\" not available",
 )
+COMMANDS = {
+    "add-clipboard",
+    "open-clipboard",
+    "menu",
+    "manage",
+    "config-path",
+    "run-kanata",
+    "install-autostart",
+    "uninstall-autostart",
+}
 
 
-@dataclass(frozen=True)
 class Favorite:
-    kind: str
-    value: str
-    label: str
+    __slots__ = ("kind", "value", "label")
+
+    def __init__(self, kind: str, value: str, label: str) -> None:
+        self.kind = kind
+        self.value = value
+        self.label = label
+
+
+def load_ui():
+    from . import ui
+
+    return ui
+
+
+def which(command: str) -> str | None:
+    import shutil
+
+    return shutil.which(command)
 
 
 def app_root() -> Path:
@@ -71,7 +95,11 @@ def runtime_config_path() -> Path:
 
 
 def materialize_runtime_config(config: Path) -> Path:
-    rendered = config.read_text(encoding="utf-8").replace("__WISHINGFN_CMD__", command_launcher())
+    rendered = config.read_text(encoding="utf-8")
+    rendered = rendered.replace("__WISHINGFN_CMD__", command_launcher())
+    rendered = rendered.replace("__WISHINGFN_ADD__", hotkey_command("add-clipboard"))
+    rendered = rendered.replace("__WISHINGFN_OPEN__", hotkey_command("open-clipboard"))
+    rendered = rendered.replace("__WISHINGFN_MENU__", hotkey_command("menu"))
     target = runtime_config_path()
     target.parent.mkdir(parents=True, exist_ok=True)
     if not target.exists() or target.read_text(encoding="utf-8") != rendered:
@@ -91,6 +119,46 @@ def config_dir() -> Path:
 
 def data_file() -> Path:
     return config_dir() / "favorites.json"
+
+
+def hotkey_command(command: str) -> str:
+    if platform.system() == "Windows" and (app_root() / "WishingFn.exe").exists():
+        return f'"{app_root() / "WishingFn.exe"}" {command}'
+    return f"{command_launcher()} {command}"
+
+
+def menu_lock_file() -> Path:
+    return config_dir() / "menu.lock"
+
+
+def acquire_menu_lock():
+    if platform.system() == "Windows":
+        import ctypes
+
+        kernel32 = ctypes.windll.kernel32
+        handle = kernel32.CreateMutexW(None, False, "WishingFnMenuMutex")
+        if not handle:
+            return None
+        if kernel32.GetLastError() == 183:
+            kernel32.CloseHandle(handle)
+            return None
+        return lambda: kernel32.CloseHandle(handle)
+
+    lock_path = menu_lock_file()
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        fd = os.open(lock_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+    except FileExistsError:
+        return None
+    os.write(fd, str(os.getpid()).encode("utf-8"))
+
+    def release() -> None:
+        try:
+            os.close(fd)
+        finally:
+            lock_path.unlink(missing_ok=True)
+
+    return release
 
 
 def normalize_clipboard_text(text: str) -> str:
@@ -145,7 +213,7 @@ def read_clipboard() -> str:
         candidates = [["wl-paste", "-n"], ["xclip", "-selection", "clipboard", "-o"], ["xsel", "--clipboard", "--output"]]
 
     for command in candidates:
-        if shutil.which(command[0]):
+        if which(command[0]):
             completed = subprocess.run(command, check=False, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
             if completed.returncode == 0:
                 return normalize_clipboard_text(completed.stdout)
@@ -167,19 +235,41 @@ def write_clipboard(text: str) -> None:
         root.update()
         root.destroy()
         return
-    if system == "Darwin" and shutil.which("pbcopy"):
+    if system == "Darwin" and which("pbcopy"):
         subprocess.run(["pbcopy"], input=text, text=True, check=True)
         return
-    if shutil.which("wl-copy"):
+    if which("wl-copy"):
         subprocess.run(["wl-copy"], input=text, text=True, check=True)
         return
-    if shutil.which("xclip"):
+    if which("xclip"):
         subprocess.run(["xclip", "-selection", "clipboard"], input=text, text=True, check=True)
         return
-    if shutil.which("xsel"):
+    if which("xsel"):
         subprocess.run(["xsel", "--clipboard", "--input"], input=text, text=True, check=True)
         return
     raise RuntimeError("No supported clipboard writer found.")
+
+
+def wait_for_trigger_release(timeout: float = 0.5) -> None:
+    """Wait briefly for the hotkey trigger key (CapsLock on Windows) to be physically released.
+
+    The kanata WishingFn layer is engaged while CapsLock is held. Sending a synthetic
+    Ctrl+C (or other layer-mapped key) before the user releases CapsLock causes the
+    keystroke to be intercepted and remapped, breaking selection capture.
+    """
+    if platform.system() != "Windows":
+        return
+    try:
+        import ctypes
+
+        user32 = ctypes.windll.user32
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            if not (user32.GetAsyncKeyState(0x14) & 0x8000):
+                break
+            time.sleep(0.01)
+    except Exception:
+        return
 
 
 def copy_selection_to_clipboard() -> None:
@@ -196,10 +286,10 @@ def copy_selection_to_clipboard() -> None:
     if system == "Darwin":
         subprocess.run(["osascript", "-e", 'tell application "System Events" to keystroke "c" using command down'], check=False)
         return
-    if shutil.which("ydotool"):
+    if which("ydotool"):
         subprocess.run(["ydotool", "key", "29:1", "46:1", "46:0", "29:0"], check=False)
         return
-    if shutil.which("xdotool"):
+    if which("xdotool"):
         subprocess.run(["xdotool", "key", "ctrl+c"], check=False)
         return
     raise RuntimeError("No supported selection copy command found.")
@@ -215,6 +305,7 @@ def read_selected_text(timeout: float = 0.8) -> str:
         previous = ""
         had_previous = False
 
+    wait_for_trigger_release()
     try:
         copy_selection_to_clipboard()
     except Exception:
@@ -293,7 +384,7 @@ def load_favorites() -> list[Favorite]:
 def save_favorites(favorites: list[Favorite]) -> None:
     path = data_file()
     path.parent.mkdir(parents=True, exist_ok=True)
-    raw = [favorite.__dict__ for favorite in favorites]
+    raw = [{"kind": favorite.kind, "value": favorite.value, "label": favorite.label} for favorite in favorites]
     path.write_text(json.dumps(raw, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 
 
@@ -308,20 +399,7 @@ def default_label(kind: str, value: str) -> str:
 
 
 def ask_label(default: str) -> str | None:
-    try:
-        from tkinter import Tk, simpledialog
-
-        root = Tk()
-        root.withdraw()
-        label = simpledialog.askstring("WishingFn", "Alias / display name:", initialvalue=default)
-        root.destroy()
-        if label is None:
-            return None
-        label = label.strip()
-        return label or default
-    except Exception:
-        return default
-
+    return load_ui().ask_label(default)
 
 def add_clipboard() -> int:
     value = read_target_text()
@@ -352,6 +430,8 @@ def open_clipboard() -> int:
 
 def open_value(value: str, kind: str) -> int:
     if kind == "url":
+        import webbrowser
+
         webbrowser.open(value)
         return 0
     if kind == "path":
@@ -394,13 +474,13 @@ end tell
         if terminal:
             subprocess.Popen(terminal_command(terminal, command), start_new_session=True)
         else:
-            subprocess.Popen(command, shell=True, start_new_session=True, executable=shutil.which("bash") or None)
+            subprocess.Popen(command, shell=True, start_new_session=True, executable=which("bash") or None)
     return 0
 
 
 def find_linux_terminal() -> str | None:
     for name in ("wt", "gnome-terminal", "konsole", "xfce4-terminal", "xterm"):
-        path = shutil.which(name)
+        path = which(name)
         if path:
             return path
     return None
@@ -408,7 +488,7 @@ def find_linux_terminal() -> str | None:
 
 def terminal_command(terminal: str, command: str) -> list[str]:
     name = Path(terminal).name.lower()
-    shell = shutil.which("bash") or shutil.which("sh") or "sh"
+    shell = which("bash") or which("sh") or "sh"
     hold = f'{command}; printf "\n[WishingFn] Command finished. Press Enter to close..."; read _'
     if name == "wt":
         return [terminal, shell, "-lc", hold]
@@ -421,104 +501,66 @@ def terminal_command(terminal: str, command: str) -> list[str]:
     return [terminal, "-hold", "-e", shell, "-lc", command]
 
 
+def manage() -> int:
+    return load_ui().manage(load_favorites, save_favorites, open_value, Favorite)
+
 def menu() -> int:
-    from tkinter import Button, END, LEFT, RIGHT, SINGLE, BOTH, X, Y, Frame, Listbox, Scrollbar, Tk, messagebox, simpledialog
-
-    favorites = load_favorites()
-    root = Tk()
-    root.title("WishingFn Favorites")
-    root.geometry("820x460")
-
-    frame = Frame(root)
-    frame.pack(fill=BOTH, expand=True, padx=10, pady=10)
-
-    scrollbar = Scrollbar(frame)
-    scrollbar.pack(side=RIGHT, fill=Y)
-
-    listbox = Listbox(frame, selectmode=SINGLE, yscrollcommand=scrollbar.set)
-    listbox.pack(side=LEFT, fill=BOTH, expand=True)
-    scrollbar.config(command=listbox.yview)
-
-    def refresh() -> None:
-        listbox.delete(0, END)
-        for favorite in favorites:
-            listbox.insert(END, f"[{favorite.kind}] {favorite.label}    {favorite.value}")
-
-    def selected_index() -> int | None:
-        selection = listbox.curselection()
-        if not selection:
-            return None
-        return int(selection[0])
-
-    def open_selected(event=None) -> None:
-        index = selected_index()
-        if index is None:
-            return
-        favorite = favorites[index]
-        if open_value(favorite.value, favorite.kind) == 0:
-            root.destroy()
-
-    def rename_selected(event=None) -> None:
-        index = selected_index()
-        if index is None:
-            return
-        favorite = favorites[index]
-        label = simpledialog.askstring("WishingFn", "Alias / display name:", initialvalue=favorite.label, parent=root)
-        if not label:
-            return
-        favorites[index] = Favorite(kind=favorite.kind, value=favorite.value, label=label.strip())
-        save_favorites(favorites)
-        refresh()
-        listbox.selection_set(index)
-
-    def delete_selected(event=None) -> None:
-        index = selected_index()
-        if index is None:
-            return
-        favorite = favorites[index]
-        if messagebox.askyesno("WishingFn", f"Delete favorite?\n\n{favorite.label}\n{favorite.value}"):
-            del favorites[index]
-            save_favorites(favorites)
-            refresh()
-
-    buttons = Frame(root)
-    buttons.pack(fill=X, padx=10, pady=(0, 10))
-    Button(buttons, text="Open", command=open_selected).pack(side=LEFT, padx=(0, 8))
-    Button(buttons, text="Rename", command=rename_selected).pack(side=LEFT, padx=(0, 8))
-    Button(buttons, text="Delete", command=delete_selected).pack(side=LEFT, padx=(0, 8))
-    Button(buttons, text="Close", command=root.destroy).pack(side=LEFT)
-
-    listbox.bind("<Double-Button-1>", open_selected)
-    listbox.bind("<Return>", open_selected)
-    listbox.bind("<F2>", rename_selected)
-    listbox.bind("<Delete>", delete_selected)
-    refresh()
-    if favorites:
-        listbox.selection_set(0)
-    root.mainloop()
-    return 0
-
+    return load_ui().menu(load_favorites, save_favorites, open_value, acquire_menu_lock, Favorite)
 
 def notify(title: str, message: str) -> None:
-    if os.environ.get("WISHINGFN_QUIET") == "1":
-        return
-    try:
-        from tkinter import Tk, messagebox
-
-        root = Tk()
-        root.withdraw()
-        messagebox.showinfo(title, message)
-        root.destroy()
-    except Exception:
-        print(f"{title}: {message}", file=sys.stderr)
-
+    return load_ui().notify(title, message)
 
 def print_config_path() -> int:
     print(data_file())
     return 0
 
 
+def parse_kanata_message(line: str) -> str | None:
+    try:
+        payload = json.loads(line)
+    except json.JSONDecodeError:
+        return None
+    message_push = payload.get("MessagePush")
+    if isinstance(message_push, dict):
+        message = message_push.get("message")
+        if isinstance(message, str):
+            return message
+        if isinstance(message, list) and len(message) == 1 and isinstance(message[0], str):
+            return message[0]
+    return None
+
+
+def start_kanata_message_listener(stop_event, command_queue):
+    import socket
+    from threading import Thread
+
+    allowed = {"add-clipboard", "open-clipboard", "menu"}
+
+    def listen() -> None:
+        while not stop_event.is_set():
+            try:
+                with socket.create_connection((KANATA_HOST, KANATA_PORT), timeout=1) as connection:
+                    connection.sendall(b'{"RequestFakeKeyNames":{}}\n')
+                    with connection.makefile("r", encoding="utf-8") as stream:
+                        while not stop_event.is_set():
+                            line = stream.readline()
+                            if not line:
+                                break
+                            command = parse_kanata_message(line)
+                            if command in allowed:
+                                command_queue.put(command)
+            except OSError:
+                time.sleep(0.2)
+
+    thread = Thread(target=listen, daemon=True)
+    thread.start()
+    return thread
+
+
 def run_kanata() -> int:
+    from queue import Empty, Queue
+    from threading import Event
+
     kanata = bundled_kanata()
     config = bundled_config()
     if not kanata.exists():
@@ -526,12 +568,29 @@ def run_kanata() -> int:
     if not config.exists():
         raise RuntimeError(f"Kanata config not found: {config}")
     config = materialize_runtime_config(config)
+    stop_event = Event()
+    command_queue = Queue()
     env = os.environ.copy()
     env["PATH"] = str(app_root()) + os.pathsep + env.get("PATH", "")
-    if platform.system() == "Windows":
-        process = subprocess.Popen([str(kanata), "--cfg", str(config)], env=env, creationflags=subprocess.CREATE_NO_WINDOW)
-        return process.wait()
-    return subprocess.call([str(kanata), "--cfg", str(config)], env=env)
+    args = [str(kanata), "--cfg", str(config), "--port", str(KANATA_PORT)]
+    try:
+        if platform.system() == "Windows":
+            process = subprocess.Popen(args, cwd=str(app_root()), env=env, creationflags=subprocess.CREATE_NO_WINDOW)
+        else:
+            process = subprocess.Popen(args, cwd=str(app_root()), env=env)
+        start_kanata_message_listener(stop_event, command_queue)
+        while process.poll() is None:
+            try:
+                command = command_queue.get(timeout=0.02)
+            except Empty:
+                continue
+            try:
+                execute_command(command)
+            except Exception as exc:
+                notify("WishingFn", str(exc))
+        return process.returncode or 0
+    finally:
+        stop_event.set()
 
 
 def windows_startup_file() -> Path:
@@ -610,11 +669,14 @@ def uninstall_autostart() -> int:
     return 0
 
 def build_parser() -> argparse.ArgumentParser:
+    import argparse
+
     parser = argparse.ArgumentParser(prog="wishingfn", description="Lightweight favorites and clipboard opener for MagicFn-style workflows.")
     subparsers = parser.add_subparsers(dest="command", required=True)
     subparsers.add_parser("add-clipboard", help="Favorite the current clipboard text as a path, URL, or command.")
     subparsers.add_parser("open-clipboard", help="Open the current clipboard path/URL, or run it as a command.")
-    subparsers.add_parser("menu", help="Open the favorites panel.")
+    subparsers.add_parser("menu", help="Open the lightweight favorites menu.")
+    subparsers.add_parser("manage", help="Open the full favorites management panel.")
     subparsers.add_parser("config-path", help="Print the favorites file path.")
     subparsers.add_parser("run-kanata", help="Run bundled Kanata with WishingFn config.")
     subparsers.add_parser("install-autostart", help="Install WishingFn autostart.")
@@ -622,26 +684,34 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def execute_command(command: str) -> int:
+    if command == "add-clipboard":
+        return add_clipboard()
+    if command == "open-clipboard":
+        return open_clipboard()
+    if command == "menu":
+        return menu()
+    if command == "manage":
+        return manage()
+    if command == "config-path":
+        return print_config_path()
+    if command == "run-kanata":
+        return run_kanata()
+    if command == "install-autostart":
+        return install_autostart()
+    if command == "uninstall-autostart":
+        return uninstall_autostart()
+    return 1
+
+
 def main(argv: list[str] | None = None) -> int:
-    args = build_parser().parse_args(argv)
+    argv = sys.argv[1:] if argv is None else argv
     try:
-        if args.command == "add-clipboard":
-            return add_clipboard()
-        if args.command == "open-clipboard":
-            return open_clipboard()
-        if args.command == "menu":
-            return menu()
-        if args.command == "config-path":
-            return print_config_path()
-        if args.command == "run-kanata":
-            return run_kanata()
-        if args.command == "install-autostart":
-            return install_autostart()
-        if args.command == "uninstall-autostart":
-            return uninstall_autostart()
+        if len(argv) == 1 and argv[0] in COMMANDS:
+            return execute_command(argv[0])
+        args = build_parser().parse_args(argv)
+        return execute_command(args.command)
     except Exception as exc:
         notify("WishingFn", str(exc))
         return 1
     return 1
-
-
