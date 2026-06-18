@@ -30,6 +30,18 @@ The favorites JSON is built from `Favorite.kind/value/label` directly. `Favorite
 
 Holding CapsLock turns the mouse wheel horizontal: `mwu`/`mwd` are added to `defsrc`, pass through unchanged on the base layer, and remap to `mwheel-left`/`mwheel-right` on the WishingFn layer. The interval/distance for those scroll actions is `50 120` (one notch per ~50 ms).
 
+The menu UI groups favorites by the prefix before the first `/` in the label (`Tools/grep` and `Tools/awk` both render under a `TOOLS` header). `wishingfn.cli.split_label` and `build_menu_rows` produce the row plan that both `menu()` and `manage()` consume. Group membership is purely a presentation of the saved label — there is no separate group field on disk. Items with no `/` render at the same indent and need no header.
+
+Favorites are linearly ordered. Both UIs support left-button drag to reorder; the row that the drop falls inside (or the spot just before a header) determines insertion. Reordering across groups changes the linear list only — to actually move a favorite into a different group the user must rename its label.
+
+Right-clicking a favorite in either UI calls `open_value(value, kind, shell=True)`. For `path` kinds this opens a terminal at the directory (or the file's parent); for `url` kinds it opens a console that prints the URL; for `command` kinds it falls through to the existing terminal flow.
+
+Daemon dedupes hotkey commands purely by drain, never by time window. After `execute_command` returns, `drain_duplicates` consumes any same-named commands that piled up while the handler was running and pushes back the first different command it finds. The mainloop close path is `window.destroy()` directly (no fade-out) so the queue is drained the moment the menu disappears, and the next `caps+x` press always wins.
+
+Outside-click dismissal polls the mouse every 25 ms and combines `GetAsyncKeyState`'s 0x8000 (currently down) and 0x0001 (clicked since last poll) bits so quick clicks between polls are not lost. The watcher keeps polling during rename dialogs and drag-and-drop but only triggers `close_menu` while neither is active.
+
+The menu canvas caps itself at `layout["max_visible"]` rows (default 14). When the row count exceeds the cap, a thin scroll-track is drawn on the right and `scroll["offset"]` plus mousewheel / Page Up / Page Down move the viewport without changing the selection. Adding, deleting or renaming an entry calls `rebuild_rows`, which recomputes `layout["height"]`, resizes both the canvas and the window geometry, and reclamps the scroll offset — so the chrome always tightly fits the current row count.
+
 ## Data
 
 Favorites are stored as JSON:

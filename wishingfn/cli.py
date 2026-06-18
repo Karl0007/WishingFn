@@ -39,6 +39,42 @@ class Favorite:
         self.label = label
 
 
+def split_label(label: str) -> tuple[str, str]:
+    """Split a label into (group, leaf). `Tools/grep` -> (`Tools`, `grep`).
+
+    Only the FIRST `/` is treated as a separator; nested `Tools/Net/curl` becomes
+    (`Tools`, `Net/curl`). A label with no `/` belongs to the empty group.
+    """
+    head, sep, tail = label.partition("/")
+    if not sep:
+        return "", label
+    head = head.strip()
+    tail = tail.strip()
+    if not head or not tail:
+        return "", label
+    return head, tail
+
+
+def build_menu_rows(favorites: list["Favorite"]) -> list[dict]:
+    """Walk favorites in list order, inserting a header row whenever the group
+    changes (including back-to-empty). Each row is one of:
+      {"kind": "header", "group": "Tools"}
+      {"kind": "item",   "fav_index": 3, "group": "Tools", "leaf": "grep"}
+    Empty-group items render without a preceding header.
+    """
+    rows: list[dict] = []
+    last_group: str | None = None
+    for index, favorite in enumerate(favorites):
+        group, leaf = split_label(favorite.label)
+        if group and group != last_group:
+            rows.append({"kind": "header", "group": group})
+            last_group = group
+        elif not group:
+            last_group = ""
+        rows.append({"kind": "item", "fav_index": index, "group": group, "leaf": leaf})
+    return rows
+
+
 def load_ui():
     from . import ui
 
@@ -428,8 +464,10 @@ def open_clipboard() -> int:
     return open_value(value, infer_kind(value))
 
 
-def open_value(value: str, kind: str) -> int:
+def open_value(value: str, kind: str, shell: bool = False) -> int:
     if kind == "url":
+        if shell:
+            return open_url_in_shell(value)
         import webbrowser
 
         webbrowser.open(value)
@@ -439,9 +477,23 @@ def open_value(value: str, kind: str) -> int:
         if not path.exists():
             notify("WishingFn", f"Path does not exist: {value}")
             return 1
+        if shell:
+            cwd = path if path.is_dir() else path.parent
+            return open_shell(cwd)
         open_path(path)
         return 0
     return run_command(value)
+
+
+def open_url_in_shell(url: str) -> int:
+    system = platform.system()
+    if system == "Windows":
+        subprocess.Popen(
+            ["powershell.exe", "-NoExit", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", f"Write-Host {json.dumps(url)}"],
+            creationflags=subprocess.CREATE_NEW_CONSOLE,
+        )
+        return 0
+    return run_command(f"echo {json.dumps(url)}")
 
 
 def open_path(path: Path) -> None:
@@ -452,6 +504,40 @@ def open_path(path: Path) -> None:
         subprocess.Popen(["open", str(path)])
     else:
         subprocess.Popen(["xdg-open", str(path)])
+
+
+def open_shell(cwd: Path) -> int:
+    system = platform.system()
+    if system == "Windows":
+        subprocess.Popen(
+            ["powershell.exe", "-NoExit", "-NoProfile", "-ExecutionPolicy", "Bypass"],
+            cwd=str(cwd),
+            creationflags=subprocess.CREATE_NEW_CONSOLE,
+        )
+        return 0
+    if system == "Darwin":
+        script = f'''
+tell application "Terminal"
+  activate
+  do script "cd {json.dumps(str(cwd))[1:-1]}"
+end tell
+'''
+        subprocess.Popen(["osascript", "-e", script])
+        return 0
+    terminal = find_linux_terminal()
+    shell = which("bash") or which("sh") or "sh"
+    if terminal:
+        name = Path(terminal).name.lower()
+        if name == "wt":
+            args = [terminal, "-d", str(cwd), shell]
+        elif name == "gnome-terminal":
+            args = [terminal, f"--working-directory={cwd}", "--", shell]
+        else:
+            args = [terminal, "--working-directory", str(cwd), "-e", shell]
+        subprocess.Popen(args, start_new_session=True)
+        return 0
+    subprocess.Popen([shell], cwd=str(cwd), start_new_session=True)
+    return 0
 
 
 def run_command(command: str) -> int:
@@ -502,10 +588,10 @@ def terminal_command(terminal: str, command: str) -> list[str]:
 
 
 def manage() -> int:
-    return load_ui().manage(load_favorites, save_favorites, open_value, Favorite)
+    return load_ui().manage(load_favorites, save_favorites, open_value, Favorite, build_menu_rows)
 
 def menu() -> int:
-    return load_ui().menu(load_favorites, save_favorites, open_value, acquire_menu_lock, Favorite)
+    return load_ui().menu(load_favorites, save_favorites, open_value, acquire_menu_lock, Favorite, build_menu_rows)
 
 def notify(title: str, message: str) -> None:
     return load_ui().notify(title, message)
@@ -528,6 +614,28 @@ def parse_kanata_message(line: str) -> str | None:
         if isinstance(message, list) and len(message) == 1 and isinstance(message[0], str):
             return message[0]
     return None
+
+
+def drain_duplicates(command_queue, command: str) -> int:
+    """Pop same-named commands that piled up while a handler ran.
+
+    Returns the count drained. The first different command is pushed back
+    so it still runs in order. Pure FIFO consumption — no time windows.
+    """
+    from queue import Empty
+
+    drained = 0
+    while True:
+        try:
+            extra = command_queue.get_nowait()
+        except Empty:
+            break
+        if extra == command:
+            drained += 1
+            continue
+        command_queue.put(extra)
+        break
+    return drained
 
 
 def start_kanata_message_listener(stop_event, command_queue):
@@ -588,6 +696,7 @@ def run_kanata() -> int:
                 execute_command(command)
             except Exception as exc:
                 notify("WishingFn", str(exc))
+            drain_duplicates(command_queue, command)
         return process.returncode or 0
     finally:
         stop_event.set()

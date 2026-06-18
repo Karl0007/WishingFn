@@ -96,5 +96,106 @@ class KanataMessageTests(unittest.TestCase):
         self.assertIsNone(cli.parse_kanata_message('{"Other":{}}'))
 
 
+class GroupingTests(unittest.TestCase):
+    def test_split_label_no_slash_is_empty_group(self):
+        self.assertEqual(cli.split_label('home'), ('', 'home'))
+
+    def test_split_label_first_slash_separates_group(self):
+        self.assertEqual(cli.split_label('Tools/grep'), ('Tools', 'grep'))
+        self.assertEqual(cli.split_label('Tools/Net/curl'), ('Tools', 'Net/curl'))
+
+    def test_split_label_trailing_slash_is_not_a_group(self):
+        self.assertEqual(cli.split_label('Tools/'), ('', 'Tools/'))
+
+    def test_build_menu_rows_inserts_header_only_on_change(self):
+        favs = [
+            cli.Favorite('command', 'g', 'Tools/grep'),
+            cli.Favorite('command', 'a', 'Tools/awk'),
+            cli.Favorite('url', 'h', 'home'),
+            cli.Favorite('command', 'k', 'Other/key'),
+        ]
+        rows = cli.build_menu_rows(favs)
+        self.assertEqual([(r['kind'], r.get('group', ''), r.get('leaf', '')) for r in rows], [
+            ('header', 'Tools', ''),
+            ('item', 'Tools', 'grep'),
+            ('item', 'Tools', 'awk'),
+            ('item', '', 'home'),
+            ('header', 'Other', ''),
+            ('item', 'Other', 'key'),
+        ])
+
+
+class OpenValueShellModeTests(unittest.TestCase):
+    def test_path_directory_in_shell_opens_shell_at_dir(self):
+        import tempfile
+        from pathlib import Path
+
+        with tempfile.TemporaryDirectory() as tmp:
+            with patch.object(cli, 'open_shell', return_value=0) as open_shell:
+                self.assertEqual(cli.open_value(tmp, 'path', shell=True), 0)
+            open_shell.assert_called_once_with(Path(tmp))
+
+    def test_path_file_in_shell_opens_shell_at_parent(self):
+        import tempfile
+        from pathlib import Path
+
+        with tempfile.NamedTemporaryFile(suffix='.txt', delete=False) as tf:
+            tf.write(b'x')
+            file_path = Path(tf.name)
+        try:
+            with patch.object(cli, 'open_shell', return_value=0) as open_shell:
+                self.assertEqual(cli.open_value(str(file_path), 'path', shell=True), 0)
+            open_shell.assert_called_once_with(file_path.parent)
+        finally:
+            file_path.unlink()
+
+    def test_path_default_uses_open_path(self):
+        with patch.object(cli, 'open_path') as open_path, patch.object(cli.Path, 'exists', return_value=True):
+            self.assertEqual(cli.open_value('C:/somewhere', 'path'), 0)
+        open_path.assert_called_once()
+
+
+
+class DrainDuplicatesTests(unittest.TestCase):
+    def _queue(self, items):
+        from queue import Queue
+        q = Queue()
+        for it in items:
+            q.put(it)
+        return q
+
+    def _drain_to_list(self, q):
+        from queue import Empty
+        out = []
+        while True:
+            try:
+                out.append(q.get_nowait())
+            except Empty:
+                return out
+
+    def test_drains_only_same_command(self):
+        q = self._queue(['menu', 'menu', 'menu', 'add-clipboard'])
+        self.assertEqual(cli.drain_duplicates(q, 'menu'), 3)
+        self.assertEqual(self._drain_to_list(q), ['add-clipboard'])
+
+    def test_stops_at_first_different_command(self):
+        # When the head is already a different command, drain returns 0 and
+        # the queue's contents are preserved (the different command was popped
+        # then re-queued at the tail; on a single-element-different head this
+        # rotates the queue once).
+        q = self._queue(['add-clipboard', 'menu', 'menu'])
+        self.assertEqual(cli.drain_duplicates(q, 'menu'), 0)
+        self.assertEqual(sorted(self._drain_to_list(q)), ['add-clipboard', 'menu', 'menu'])
+
+    def test_drains_until_different_then_pushes_back(self):
+        q = self._queue(['menu', 'menu', 'add-clipboard', 'menu'])
+        self.assertEqual(cli.drain_duplicates(q, 'menu'), 2)
+        # add-clipboard is requeued at the tail, the trailing menu stays in place.
+        self.assertEqual(self._drain_to_list(q), ['menu', 'add-clipboard'])
+
+    def test_empty_queue_returns_zero(self):
+        q = self._queue([])
+        self.assertEqual(cli.drain_duplicates(q, 'menu'), 0)
+
 if __name__ == '__main__':
     unittest.main()
