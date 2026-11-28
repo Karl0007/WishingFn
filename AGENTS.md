@@ -142,7 +142,9 @@ Expected evidence includes `config file is valid` and `entering the processing l
 
 `config/wishingfn.kbd` keeps a `__WISHINGFN_KEYBOARDS__` placeholder inside `defcfg`.
 `materialize_runtime_config` replaces it with a `linux-dev-names-include` block built
-from `~/.config/wishingfn/keyboards.txt` (one Kanata device name per line, `#` comments).
+from auto-detected keyboards (`/proc/bus/input/devices`: `kbd` handler plus a letter-key
+bitmap, excluding mouse composites and kanata/libvirtualhid/steamos-manager) plus optional
+overrides from `~/.config/wishingfn/keyboards.txt` (`name` forces a device, `!name` excludes).
 The placeholder must render to nothing on Windows/macOS. Do not remove the placeholder
 on Linux: Kanata without an include list grabs every input device, including touchpads,
 mice and gamepads, which breaks normal pointer/gamepad input.

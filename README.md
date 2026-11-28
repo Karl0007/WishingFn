@@ -61,15 +61,12 @@ curl -fsSL https://raw.githubusercontent.com/Karl0007/WishingFn/main/scripts/ins
 
 ### Linux 键盘设备
 
-Kanata 在没有设备白名单时会抓取**所有**输入设备（触控板、鼠标、手柄也会被接管）。WishingFn 在 Linux 上只抓取 `~/.config/wishingfn/keyboards.txt` 里列出的键盘名称，每行一个，`#` 开始注释：
+Kanata 在没有设备白名单时会抓取所有输入设备。WishingFn 启动时会自动检测 Linux 键盘（带 `kbd` handler 且具备字母键位的设备）并生成 `linux-dev-names-include`；触控板、鼠标、手柄、电源/视频设备以及 kanata/steamos 的虚拟设备会被排除。蓝牙键盘在服务启动后连上时，服务会重新检测并重启一次 kanata。
 
-```text
-InputPlumber Keyboard
-AT Translated Set 2 keyboard
-Bluetooth KB-01
-```
+一般不需要配置。如果某块键盘没有被识别，或某个设备被误抓，可编辑 `~/.config/wishingfn/keyboards.txt`：
 
-设备名称可以在 `journalctl --user -u wishingfn -l` 的 `device [/dev/input/eventX:名称]` 里看到。改完文件后重启 `wishingfn` 服务即可；蓝牙键盘之后连上也会按名称自动注册。
+- 每行一个设备名表示强制加入；
+- 以 `!` 开头表示排除，例如 `!M585/M590 Keyboard`。
 
 ## 快捷键
 

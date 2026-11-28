@@ -155,20 +155,107 @@ def config_dir() -> Path:
 
 
 def keyboards_file() -> Path:
-    """Optional list of Kanata device names, one per line ('#' comments)."""
+    """Optional keyboard overrides, one device name per line ('#' comments).
+
+    Prefix a name with '!' to exclude an auto-detected device.
+    """
     return config_dir() / "keyboards.txt"
 
 
-def load_keyboard_names() -> list[str]:
-    path = keyboards_file()
+SKIP_KEYBOARD_NAMES = {"kanata", "libvirtualhid Keyboard", "steamos-manager"}
+LETTER_KEY_CODES = range(30, 45)  # KEY_A..KEY_Z
+MIN_LETTER_KEYS = 10
+
+
+def _letter_key_count(block: str) -> int:
+    keyline = ""
+    for line in block.splitlines():
+        if line.startswith("B: KEY="):
+            keyline = line.split("=", 1)[1].strip()
+            break
+    words = keyline.split()
+
+    def has(code: int) -> bool:
+        index = len(words) - 1 - code // 64
+        return index >= 0 and bool((int(words[index], 16) >> (code % 64)) & 1)
+
+    return sum(1 for code in LETTER_KEY_CODES if has(code))
+
+
+def keyboard_names_from_proc(text: str) -> list[str]:
+    """Pick real keyboards out of /proc/bus/input/devices.
+
+    Kanata without an include list grabs every input device, so only devices
+    with a keyboard handler and a letter-key bitmap are selected. Pointer,
+    gamepad, power/video and our own virtual devices are left alone.
+    """
     names: list[str] = []
-    if not path.exists():
-        return names
-    for line in path.read_text(encoding="utf-8").splitlines():
-        name = line.split("#", 1)[0].strip()
-        if name and name not in names:
+    for block in text.strip().split("\n\n"):
+        if not block.strip():
+            continue
+        name = ""
+        handlers = ""
+        for line in block.splitlines():
+            if line.startswith("N: Name="):
+                parts = line.split('"')
+                if len(parts) >= 3:
+                    name = parts[1]
+            elif line.startswith("H: Handlers="):
+                handlers = line.split("=", 1)[1]
+        if not name or name in SKIP_KEYBOARD_NAMES:
+            continue
+        # Keyboard interfaces that live on a mouse/controller composite device
+        # (e.g. "Mouse for Windows") belong to the pointer side; leave them.
+        if "mouse" in name.lower():
+            continue
+        if "kbd" not in handlers.split():
+            continue
+        if _letter_key_count(block) < MIN_LETTER_KEYS:
+            continue
+        if name not in names:
             names.append(name)
     return names
+
+
+def detect_keyboard_names() -> list[str]:
+    if platform.system() != "Linux":
+        return []
+    try:
+        text = Path("/proc/bus/input/devices").read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return []
+    return keyboard_names_from_proc(text)
+
+
+def load_keyboard_overrides() -> tuple[list[str], set[str]]:
+    path = keyboards_file()
+    includes: list[str] = []
+    excludes: set[str] = set()
+    if not path.exists():
+        return includes, excludes
+    for line in path.read_text(encoding="utf-8").splitlines():
+        value = line.split("#", 1)[0].strip()
+        if not value:
+            continue
+        if value.startswith("!"):
+            name = value[1:].strip()
+            if name:
+                excludes.add(name)
+        elif value not in includes:
+            includes.append(value)
+    return includes, excludes
+
+
+def load_keyboard_names() -> list[str]:
+    """Auto-detected keyboards plus user overrides (Linux only)."""
+    if platform.system() != "Linux":
+        return []
+    names = detect_keyboard_names()
+    includes, excludes = load_keyboard_overrides()
+    for name in includes:
+        if name not in names:
+            names.append(name)
+    return [name for name in names if name not in excludes]
 
 
 def render_keyboard_block() -> str:
@@ -176,7 +263,7 @@ def render_keyboard_block() -> str:
 
     Kanata grabs every input device when no include list is present, which
     breaks touchpads, mice and gamepads. WishingFn therefore only grabs the
-    keyboards listed here (Linux only; empty means Kanata auto-detects).
+    auto-detected keyboards (plus overrides) here.
     """
     names = load_keyboard_names()
     if platform.system() != "Linux" or not names:
@@ -712,33 +799,18 @@ def start_kanata_message_listener(stop_event, command_queue):
     return thread
 
 
-def present_input_names() -> set[str]:
-    """Names of input devices currently known to the kernel (Linux)."""
-    try:
-        text = Path("/proc/bus/input/devices").read_text(encoding="utf-8", errors="replace")
-    except OSError:
-        return set()
-    names: set[str] = set()
-    for line in text.splitlines():
-        if line.startswith("N: Name="):
-            parts = line.split('"')
-            if len(parts) >= 3:
-                names.add(parts[1])
-    return names
+def start_keyboard_monitor(stop_event, restart_event, present: set[str]) -> None:
+    """Restart kanata when a keyboard appears after startup.
 
-
-def start_keyboard_monitor(stop_event, restart_event, configured: set[str], present: set[str]) -> None:
-    """Restart kanata when a configured keyboard appears after startup.
-
-    Kanata's device watcher does not reliably register keyboards that show up
+    Kanata's own watcher does not reliably register keyboards that show up
     later (Bluetooth keyboards that connect after boot), so the service
-    relaunches kanata once the new device is visible.
+    re-detects the keyboard list and relaunches kanata once a new one appears.
     """
     from threading import Thread
 
     def watch() -> None:
         while not stop_event.wait(2.0):
-            current = present_input_names() & configured
+            current = set(load_keyboard_names())
             if current - present:
                 present.clear()
                 present.update(current)
@@ -768,7 +840,7 @@ def run_kanata() -> int:
     env["PATH"] = str(app_root()) + os.pathsep + env.get("PATH", "")
     args = [str(kanata), "--cfg", str(config), "--port", str(KANATA_PORT)]
     configured = set(load_keyboard_names()) if platform.system() == "Linux" else set()
-    present = present_input_names() & configured
+    present = set(configured)
 
     def launch():
         if platform.system() == "Windows":
@@ -778,7 +850,7 @@ def run_kanata() -> int:
     try:
         process = launch()
         if configured:
-            start_keyboard_monitor(stop_event, restart_event, configured, present)
+            start_keyboard_monitor(stop_event, restart_event, present)
         start_kanata_message_listener(stop_event, command_queue)
         while process.poll() is None:
             if restart_event.is_set():
@@ -789,6 +861,7 @@ def run_kanata() -> int:
                 except subprocess.TimeoutExpired:
                     process.kill()
                     process.wait(timeout=5)
+                config = materialize_runtime_config(bundled_config())
                 process = launch()
                 continue
             try:

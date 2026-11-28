@@ -201,31 +201,33 @@ class DrainDuplicatesTests(unittest.TestCase):
 
 
 class KeyboardListTests(unittest.TestCase):
-    def test_keyboard_block_lists_file_entries(self):
+    def test_keyboard_block_lists_detected_and_override_entries(self):
         import tempfile
         from pathlib import Path
 
         with tempfile.TemporaryDirectory() as tmp:
             config = Path(tmp)
             (config / 'keyboards.txt').write_text(
-                '# external keyboards\nInputPlumber Keyboard\n\nBluetooth KB-01\n',
+                '# extra keyboard\nBluetooth KB-01\n',
                 encoding='utf-8',
             )
             with patch.object(cli, 'config_dir', return_value=config), \
-                 patch.object(cli.platform, 'system', return_value='Linux'):
+                 patch.object(cli.platform, 'system', return_value='Linux'), \
+                 patch.object(cli, 'detect_keyboard_names', return_value=['AT Translated Set 2 keyboard']):
                 block = cli.render_keyboard_block()
         self.assertIn('linux-dev-names-include', block)
+        self.assertIn('"AT Translated Set 2 keyboard"', block)
         self.assertIn('"Bluetooth KB-01"', block)
-        self.assertNotIn('AT Translated', block)
 
-    def test_missing_keyboard_file_keeps_kanata_detection(self):
+    def test_missing_override_file_uses_detection(self):
         import tempfile
         from pathlib import Path
 
         with tempfile.TemporaryDirectory() as tmp:
             with patch.object(cli, 'config_dir', return_value=Path(tmp)), \
-                 patch.object(cli.platform, 'system', return_value='Linux'):
-                self.assertEqual(cli.render_keyboard_block(), '')
+                 patch.object(cli.platform, 'system', return_value='Linux'), \
+                 patch.object(cli, 'detect_keyboard_names', return_value=['AT Translated Set 2 keyboard']):
+                self.assertIn('AT Translated', cli.render_keyboard_block())
 
     def test_materialize_injects_keyboard_block(self):
         import tempfile
@@ -237,11 +239,47 @@ class KeyboardListTests(unittest.TestCase):
             template.write_text('(defcfg\n  process-unmapped-keys yes\n__WISHINGFN_KEYBOARDS__)\n', encoding='utf-8')
             (root / 'keyboards.txt').write_text('Bluetooth KB-01\n', encoding='utf-8')
             with patch.object(cli, 'config_dir', return_value=root), \
-                 patch.object(cli.platform, 'system', return_value='Linux'):
+                 patch.object(cli.platform, 'system', return_value='Linux'), \
+                 patch.object(cli, 'detect_keyboard_names', return_value=[]):
                 target = cli.materialize_runtime_config(template)
             rendered = target.read_text(encoding='utf-8')
         self.assertIn('"Bluetooth KB-01"', rendered)
         self.assertNotIn('__WISHINGFN_KEYBOARDS__', rendered)
+
+
+class KeyboardDetectionTests(unittest.TestCase):
+    @staticmethod
+    def _block(name, handlers, key_words):
+        return f'N: Name="{name}"\nH: Handlers={handlers}\nB: KEY={" ".join(key_words)}\n'
+
+    def test_picks_real_keyboards_only(self):
+        letters = sum(1 << code for code in range(30, 45))
+        full = ['0', '0', '0', f'{letters:x}']
+        text = '\n\n'.join([
+            self._block('AT Translated Set 2 keyboard', 'sysrq kbd leds event2', full),
+            self._block('Power Button', 'kbd event0', ['0', '0', '0']),
+            self._block('Bluetooth KB-01', 'sysrq kbd leds event20', full),
+            self._block('kanata', 'sysrq kbd event17', full),
+            self._block('libvirtualhid Keyboard', 'sysrq kbd event11 rfkill', full),
+            self._block('steamos-manager', 'kbd event29', ['0', '0', '0']),
+            self._block('Touchpad', 'mouse1 event7', full),
+            self._block('  Mouse for Windows', 'sysrq kbd event4', full),
+        ])
+        self.assertEqual(
+            cli.keyboard_names_from_proc(text),
+            ['AT Translated Set 2 keyboard', 'Bluetooth KB-01'],
+        )
+
+    def test_exclude_and_force_include_overrides(self):
+        import tempfile
+        from pathlib import Path
+
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / 'keyboards.txt').write_text('!Bluetooth KB-01\nUSB Keyboard\n', encoding='utf-8')
+            with patch.object(cli, 'config_dir', return_value=Path(tmp)), \
+                 patch.object(cli.platform, 'system', return_value='Linux'), \
+                 patch.object(cli, 'detect_keyboard_names', return_value=['AT Translated Set 2 keyboard', 'Bluetooth KB-01']):
+                self.assertEqual(cli.load_keyboard_names(), ['AT Translated Set 2 keyboard', 'USB Keyboard'])
 
 
 class KanataListenerTests(unittest.TestCase):
