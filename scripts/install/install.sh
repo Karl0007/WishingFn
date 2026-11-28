@@ -89,7 +89,6 @@ SH
 chmod +x "$BIN_DIR/wishingfn"
 
 WISHINGFN_QUIET=1 "$INSTALL_DIR/wishingfn" install-autostart || true
-nohup "$INSTALL_DIR/wishingfn" run-kanata >/tmp/wishingfn.out 2>/tmp/wishingfn.err &
 
 echo "WishingFn $ACTION complete."
 echo "Installed path: $INSTALL_DIR"
