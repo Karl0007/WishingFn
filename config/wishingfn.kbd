@@ -19,7 +19,7 @@ __WISHINGFN_KEYBOARDS__)
 )
 
 (defalias
-  fn (tap-hold-press 150 150 caps (layer-toggle wishingfn))
+  fn (tap-hold-press 250 250 caps (layer-toggle wishingfn))
   fav-add (push-msg "add-clipboard")
   clip-open (push-msg "open-clipboard")
   fav-menu (push-msg "menu")
