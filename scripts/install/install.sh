@@ -82,7 +82,11 @@ rm -rf "$INSTALL_DIR"
 mkdir -p "$(dirname "$INSTALL_DIR")" "$BIN_DIR"
 cp -R "$TMP/pkg/WishingFn" "$INSTALL_DIR"
 chmod +x "$INSTALL_DIR/WishingFn" "$INSTALL_DIR/wishingfn" 2>/dev/null || true
-ln -sf "$INSTALL_DIR/wishingfn" "$BIN_DIR/wishingfn"
+cat > "$BIN_DIR/wishingfn" <<SH
+#!/usr/bin/env bash
+exec "$INSTALL_DIR/WishingFn" "\$@"
+SH
+chmod +x "$BIN_DIR/wishingfn"
 
 WISHINGFN_QUIET=1 "$INSTALL_DIR/wishingfn" install-autostart || true
 nohup "$INSTALL_DIR/wishingfn" run-kanata >/tmp/wishingfn.out 2>/tmp/wishingfn.err &
