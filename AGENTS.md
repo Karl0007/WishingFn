@@ -150,3 +150,8 @@ mice and gamepads, which breaks normal pointer/gamepad input.
 The Kanata push-message listener must keep a long-lived socket. `socket.create_connection`
 timeouts apply to later reads too; a short timeout used to reconnect every second and
 Kanata leaked one accepted socket per reconnect.
+
+Kanata's own device watcher does not reliably register keyboards that appear after
+startup (notably Bluetooth keyboards that connect after boot). `run_kanata` therefore
+monitors `/proc/bus/input/devices` every two seconds and restarts kanata when a name
+listed in `keyboards.txt` becomes newly present; startup scanning then picks it up.

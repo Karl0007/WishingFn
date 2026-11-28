@@ -712,6 +712,44 @@ def start_kanata_message_listener(stop_event, command_queue):
     return thread
 
 
+def present_input_names() -> set[str]:
+    """Names of input devices currently known to the kernel (Linux)."""
+    try:
+        text = Path("/proc/bus/input/devices").read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return set()
+    names: set[str] = set()
+    for line in text.splitlines():
+        if line.startswith("N: Name="):
+            parts = line.split('"')
+            if len(parts) >= 3:
+                names.add(parts[1])
+    return names
+
+
+def start_keyboard_monitor(stop_event, restart_event, configured: set[str], present: set[str]) -> None:
+    """Restart kanata when a configured keyboard appears after startup.
+
+    Kanata's device watcher does not reliably register keyboards that show up
+    later (Bluetooth keyboards that connect after boot), so the service
+    relaunches kanata once the new device is visible.
+    """
+    from threading import Thread
+
+    def watch() -> None:
+        while not stop_event.wait(2.0):
+            current = present_input_names() & configured
+            if current - present:
+                present.clear()
+                present.update(current)
+                restart_event.set()
+            else:
+                present.clear()
+                present.update(current)
+
+    Thread(target=watch, daemon=True).start()
+
+
 def run_kanata() -> int:
     from queue import Empty, Queue
     from threading import Event
@@ -724,17 +762,35 @@ def run_kanata() -> int:
         raise RuntimeError(f"Kanata config not found: {config}")
     config = materialize_runtime_config(config)
     stop_event = Event()
+    restart_event = Event()
     command_queue = Queue()
     env = os.environ.copy()
     env["PATH"] = str(app_root()) + os.pathsep + env.get("PATH", "")
     args = [str(kanata), "--cfg", str(config), "--port", str(KANATA_PORT)]
-    try:
+    configured = set(load_keyboard_names()) if platform.system() == "Linux" else set()
+    present = present_input_names() & configured
+
+    def launch():
         if platform.system() == "Windows":
-            process = subprocess.Popen(args, cwd=str(app_root()), env=env, creationflags=subprocess.CREATE_NO_WINDOW)
-        else:
-            process = subprocess.Popen(args, cwd=str(app_root()), env=env)
+            return subprocess.Popen(args, cwd=str(app_root()), env=env, creationflags=subprocess.CREATE_NO_WINDOW)
+        return subprocess.Popen(args, cwd=str(app_root()), env=env)
+
+    try:
+        process = launch()
+        if configured:
+            start_keyboard_monitor(stop_event, restart_event, configured, present)
         start_kanata_message_listener(stop_event, command_queue)
         while process.poll() is None:
+            if restart_event.is_set():
+                restart_event.clear()
+                process.terminate()
+                try:
+                    process.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    process.kill()
+                    process.wait(timeout=5)
+                process = launch()
+                continue
             try:
                 command = command_queue.get(timeout=0.02)
             except Empty:
