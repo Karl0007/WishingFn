@@ -59,6 +59,18 @@ curl -fsSL https://raw.githubusercontent.com/Karl0007/WishingFn/main/scripts/ins
 curl -fsSL https://raw.githubusercontent.com/Karl0007/WishingFn/main/scripts/install/install.sh | bash -s -- uninstall
 ```
 
+### Linux 键盘设备
+
+Kanata 在没有设备白名单时会抓取**所有**输入设备（触控板、鼠标、手柄也会被接管）。WishingFn 在 Linux 上只抓取 `~/.config/wishingfn/keyboards.txt` 里列出的键盘名称，每行一个，`#` 开始注释：
+
+```text
+InputPlumber Keyboard
+AT Translated Set 2 keyboard
+Bluetooth KB-01
+```
+
+设备名称可以在 `journalctl --user -u wishingfn -l` 的 `device [/dev/input/eventX:名称]` 里看到。改完文件后重启 `wishingfn` 服务即可；蓝牙键盘之后连上也会按名称自动注册。
+
 ## 快捷键
 
 | 快捷键 | 功能 |

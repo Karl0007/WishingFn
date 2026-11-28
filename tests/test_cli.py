@@ -71,13 +71,15 @@ class OpenValueTests(unittest.TestCase):
 
 class CommandExecutionTests(unittest.TestCase):
     def test_windows_command_opens_persistent_console(self):
-        with patch.object(cli.platform, 'system', return_value='Windows'), patch.object(cli.subprocess, 'Popen') as popen:
+        with patch.object(cli.platform, 'system', return_value='Windows'), \
+             patch.object(cli.subprocess, 'CREATE_NEW_CONSOLE', 0, create=True), \
+             patch.object(cli.subprocess, 'Popen') as popen:
             self.assertEqual(cli.run_command('echo hello'), 0)
 
         args, kwargs = popen.call_args
         self.assertEqual(args[0][:5], ['powershell.exe', '-NoExit', '-NoProfile', '-ExecutionPolicy', 'Bypass'])
         self.assertEqual(args[0][-2:], ['-Command', 'echo hello'])
-        self.assertEqual(kwargs['creationflags'], cli.subprocess.CREATE_NEW_CONSOLE)
+        self.assertEqual(kwargs['creationflags'], 0)
 
     def test_linux_terminal_command_holds_window(self):
         command = cli.terminal_command('/usr/bin/gnome-terminal', 'echo hello')
@@ -196,6 +198,90 @@ class DrainDuplicatesTests(unittest.TestCase):
     def test_empty_queue_returns_zero(self):
         q = self._queue([])
         self.assertEqual(cli.drain_duplicates(q, 'menu'), 0)
+
+
+class KeyboardListTests(unittest.TestCase):
+    def test_keyboard_block_lists_file_entries(self):
+        import tempfile
+        from pathlib import Path
+
+        with tempfile.TemporaryDirectory() as tmp:
+            config = Path(tmp)
+            (config / 'keyboards.txt').write_text(
+                '# external keyboards\nInputPlumber Keyboard\n\nBluetooth KB-01\n',
+                encoding='utf-8',
+            )
+            with patch.object(cli, 'config_dir', return_value=config), \
+                 patch.object(cli.platform, 'system', return_value='Linux'):
+                block = cli.render_keyboard_block()
+        self.assertIn('linux-dev-names-include', block)
+        self.assertIn('"Bluetooth KB-01"', block)
+        self.assertNotIn('AT Translated', block)
+
+    def test_missing_keyboard_file_keeps_kanata_detection(self):
+        import tempfile
+        from pathlib import Path
+
+        with tempfile.TemporaryDirectory() as tmp:
+            with patch.object(cli, 'config_dir', return_value=Path(tmp)), \
+                 patch.object(cli.platform, 'system', return_value='Linux'):
+                self.assertEqual(cli.render_keyboard_block(), '')
+
+    def test_materialize_injects_keyboard_block(self):
+        import tempfile
+        from pathlib import Path
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            template = root / 'template.kbd'
+            template.write_text('(defcfg\n  process-unmapped-keys yes\n__WISHINGFN_KEYBOARDS__)\n', encoding='utf-8')
+            (root / 'keyboards.txt').write_text('Bluetooth KB-01\n', encoding='utf-8')
+            with patch.object(cli, 'config_dir', return_value=root), \
+                 patch.object(cli.platform, 'system', return_value='Linux'):
+                target = cli.materialize_runtime_config(template)
+            rendered = target.read_text(encoding='utf-8')
+        self.assertIn('"Bluetooth KB-01"', rendered)
+        self.assertNotIn('__WISHINGFN_KEYBOARDS__', rendered)
+
+
+class KanataListenerTests(unittest.TestCase):
+    def test_idle_connection_is_not_reconnected(self):
+        import queue
+        import socket
+        import threading
+        import time
+
+        server = socket.socket()
+        server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        server.bind(('127.0.0.1', 0))
+        server.listen(1)
+        server.settimeout(0.2)
+        port = server.getsockname()[1]
+        accepted = []
+        stop = threading.Event()
+
+        def serve():
+            while not stop.is_set():
+                try:
+                    connection, _ = server.accept()
+                except socket.timeout:
+                    continue
+                except OSError:
+                    return
+                accepted.append(connection)
+                connection.sendall(b'{}\n')
+
+        threading.Thread(target=serve, daemon=True).start()
+        commands = queue.Queue()
+        with patch.object(cli, 'KANATA_HOST', '127.0.0.1'), patch.object(cli, 'KANATA_PORT', port):
+            cli.start_kanata_message_listener(stop, commands)
+            time.sleep(2.2)
+        stop.set()
+        server.close()
+        for connection in accepted:
+            connection.close()
+        self.assertEqual(len(accepted), 1)
+
 
 if __name__ == '__main__':
     unittest.main()

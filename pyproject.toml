@@ -1,4 +1,4 @@
-﻿[build-system]
+[build-system]
 requires = ["setuptools>=68"]
 build-backend = "setuptools.build_meta"
 
@@ -12,3 +12,6 @@ authors = [{ name = "Karl0007" }]
 
 [project.scripts]
 wishingfn = "wishingfn.cli:main"
+
+[tool.setuptools]
+packages = ["wishingfn"]

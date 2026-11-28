@@ -6,7 +6,7 @@
 
 (defcfg
   process-unmapped-keys yes
-)
+__WISHINGFN_KEYBOARDS__)
 
 (defsrc
   caps

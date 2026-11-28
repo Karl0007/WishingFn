@@ -137,3 +137,16 @@ Get-Content kanata.out
 ```
 
 Expected evidence includes `config file is valid` and `entering the processing loop`.
+
+## Linux Keyboard Capture
+
+`config/wishingfn.kbd` keeps a `__WISHINGFN_KEYBOARDS__` placeholder inside `defcfg`.
+`materialize_runtime_config` replaces it with a `linux-dev-names-include` block built
+from `~/.config/wishingfn/keyboards.txt` (one Kanata device name per line, `#` comments).
+The placeholder must render to nothing on Windows/macOS. Do not remove the placeholder
+on Linux: Kanata without an include list grabs every input device, including touchpads,
+mice and gamepads, which breaks normal pointer/gamepad input.
+
+The Kanata push-message listener must keep a long-lived socket. `socket.create_connection`
+timeouts apply to later reads too; a short timeout used to reconnect every second and
+Kanata leaked one accepted socket per reconnect.

@@ -136,6 +136,7 @@ def materialize_runtime_config(config: Path) -> Path:
     rendered = rendered.replace("__WISHINGFN_ADD__", hotkey_command("add-clipboard"))
     rendered = rendered.replace("__WISHINGFN_OPEN__", hotkey_command("open-clipboard"))
     rendered = rendered.replace("__WISHINGFN_MENU__", hotkey_command("menu"))
+    rendered = rendered.replace("__WISHINGFN_KEYBOARDS__", render_keyboard_block())
     target = runtime_config_path()
     target.parent.mkdir(parents=True, exist_ok=True)
     if not target.exists() or target.read_text(encoding="utf-8") != rendered:
@@ -151,6 +152,39 @@ def config_dir() -> Path:
     if system == "Darwin":
         return Path.home() / "Library" / "Application Support" / APP_NAME
     return Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config")) / APP_NAME.lower()
+
+
+def keyboards_file() -> Path:
+    """Optional list of Kanata device names, one per line ('#' comments)."""
+    return config_dir() / "keyboards.txt"
+
+
+def load_keyboard_names() -> list[str]:
+    path = keyboards_file()
+    names: list[str] = []
+    if not path.exists():
+        return names
+    for line in path.read_text(encoding="utf-8").splitlines():
+        name = line.split("#", 1)[0].strip()
+        if name and name not in names:
+            names.append(name)
+    return names
+
+
+def render_keyboard_block() -> str:
+    """Build the `linux-dev-names-include` block for the Kanata config.
+
+    Kanata grabs every input device when no include list is present, which
+    breaks touchpads, mice and gamepads. WishingFn therefore only grabs the
+    keyboards listed here (Linux only; empty means Kanata auto-detects).
+    """
+    names = load_keyboard_names()
+    if platform.system() != "Linux" or not names:
+        return ""
+    lines = ["  linux-dev-names-include ("]
+    lines.extend(f'    "{name}"' for name in names)
+    lines.append("  )")
+    return "\n".join(lines) + "\n"
 
 
 def data_file() -> Path:
@@ -647,17 +681,30 @@ def start_kanata_message_listener(stop_event, command_queue):
     def listen() -> None:
         while not stop_event.is_set():
             try:
-                with socket.create_connection((KANATA_HOST, KANATA_PORT), timeout=1) as connection:
-                    connection.sendall(b'{"RequestFakeKeyNames":{}}\n')
-                    with connection.makefile("r", encoding="utf-8") as stream:
-                        while not stop_event.is_set():
-                            line = stream.readline()
-                            if not line:
-                                break
-                            command = parse_kanata_message(line)
-                            if command in allowed:
-                                command_queue.put(command)
+                connection = socket.create_connection((KANATA_HOST, KANATA_PORT), timeout=5)
             except OSError:
+                time.sleep(0.5)
+                continue
+            try:
+                # This is a long-lived push stream. The 1s connect timeout used
+                # to apply to reads as well, so every idle second looked like a
+                # dead connection and reconnected; Kanata does not reap the old
+                # accepted sockets, which leaked one fd per second.
+                connection.settimeout(None)
+                connection.sendall(b'{"RequestFakeKeyNames":{}}\n')
+                with connection.makefile("r", encoding="utf-8") as stream:
+                    while not stop_event.is_set():
+                        line = stream.readline()
+                        if not line:
+                            break
+                        command = parse_kanata_message(line)
+                        if command in allowed:
+                            command_queue.put(command)
+            except OSError:
+                pass
+            finally:
+                connection.close()
+            if not stop_event.is_set():
                 time.sleep(0.2)
 
     thread = Thread(target=listen, daemon=True)

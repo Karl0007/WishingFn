@@ -1,4 +1,4 @@
-﻿__pycache__/
+__pycache__/
 *.py[cod]
 .venv/
 venv/
@@ -10,3 +10,9 @@ build/
 *_log.txt
 .DS_Store
 Thumbs.db
+
+# Linux kanata binary (provided by the release workflow / local build)
+vendor/kanata/kanata
+
+# Editable-install metadata
+*.egg-info/
