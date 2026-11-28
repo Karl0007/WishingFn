@@ -8,6 +8,7 @@ REPO="${WISHINGFN_REPO:-Karl0007/WishingFn}"
 PURGE_DATA="${WISHINGFN_PURGE_DATA:-0}"
 
 stop_wishingfn() {
+  systemctl --user stop wishingfn.service 2>/dev/null || true
   pkill -f "WishingFn.*run-kanata" 2>/dev/null || true
   pkill -f "wishingfn.*run-kanata" 2>/dev/null || true
   pkill -f "kanata" 2>/dev/null || true
